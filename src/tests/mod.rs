@@ -421,11 +421,14 @@ async fn rate_limiter_paces_concurrent_fetches() {
         .build()
         .unwrap();
     let base = server.url();
+    let first = format!("{base}/a");
+    let second = format!("{base}/b");
+    let third = format!("{base}/c");
     let start = Instant::now();
     let (a, b, c) = tokio::join!(
-        scraper.fetch(&base),
-        scraper.fetch(&base),
-        scraper.fetch(&base)
+        scraper.fetch(&first),
+        scraper.fetch(&second),
+        scraper.fetch(&third)
     );
     assert!(a.is_ok() && b.is_ok() && c.is_ok());
     let elapsed = start.elapsed();
@@ -453,6 +456,29 @@ async fn cache_deduplicates_identical_urls() {
     assert_eq!(server.hit_count(), 1);
 
     scraper.fetch(&format!("{base}/other")).await.unwrap();
+    assert_eq!(server.hit_count(), 2);
+}
+
+#[tokio::test]
+async fn concurrent_duplicate_urls_share_one_fetch() {
+    let (server, base) = icon_server();
+    let scraper = Scraper::new().unwrap();
+    let (first, second) = tokio::join!(scraper.fetch(&base), scraper.fetch(&base));
+    assert!(first.is_ok());
+    assert!(second.is_ok());
+    assert_eq!(server.hit_count(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_duplicate_failures_are_not_cached() {
+    let server = TestServer::spawn(|_| TestResponse::status(404, "gone"));
+    let base = server.url();
+    let scraper = Scraper::new().unwrap();
+    let (first, second) = tokio::join!(scraper.fetch(&base), scraper.fetch(&base));
+    assert!(first.is_err());
+    assert!(second.is_err());
+    assert_eq!(server.hit_count(), 1);
+    assert!(scraper.fetch(&base).await.is_err());
     assert_eq!(server.hit_count(), 2);
 }
 

@@ -170,7 +170,9 @@ shape problem, not an implementation problem.
    the same selector string is parsed exactly once per process, across all
    `Page` and `Extractor` uses.
 3. **`Arc<Page>` + optional TTL cache**: fetched pages are shared without
-   re-parsing; cache hits skip both HTTP and HTML parsing.
+   re-parsing; cache hits skip both HTTP and HTML parsing. Concurrent requests
+   for the same url share one in-flight fetch (single-flight), even when the
+   cache is disabled.
 4. **Capped streaming body reads**: `Response::chunk()` loop with a hard byte
    limit (default 10 MiB) instead of unbounded `text()`.
 5. Auto-decompression (gzip/brotli/zstd/deflate) via reqwest features.

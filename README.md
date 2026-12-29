@@ -50,6 +50,8 @@ pages, with a polite HTTP client attached**.
   proxy support.
 - **Optional page cache**: TTL + capacity bounded, deduplicates repeated urls
   inside a batch, shared across clones of the same `Scraper`.
+- **Single-flight fetches**: concurrent requests for the same url share one
+  network round trip, whether or not caching is enabled.
 - **Fast by construction**: one pooled `reqwest::Client` per scraper,
   process-wide CSS selector cache, gzip/brotli/zstd/deflate auto-decompression.
 - **Serializable errors**: every `ScrapeError` variant carries context (url,

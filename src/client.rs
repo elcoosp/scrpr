@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use futures::future::{BoxFuture, FutureExt, Shared};
 use futures::{Stream, StreamExt};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -74,6 +75,30 @@ impl RateLimiter {
 struct CachedHtml {
     html: String,
     url: url::Url,
+}
+
+type FetchResult = Result<Arc<CachedHtml>, ScrapeError>;
+type SharedFetch = Shared<BoxFuture<'static, FetchResult>>;
+
+/// Tracks in-flight fetches by url so concurrent duplicate requests share one
+/// network round trip (single-flight), even when caching is disabled.
+#[derive(Default)]
+struct Inflight {
+    map: std::sync::Mutex<HashMap<String, SharedFetch>>,
+}
+
+impl std::fmt::Debug for Inflight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inflight").finish_non_exhaustive()
+    }
+}
+
+impl Inflight {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SharedFetch>> {
+        self.map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// Optional in-memory page cache (capacity-bounded, TTL-fresh).
@@ -189,6 +214,7 @@ pub struct Scraper {
     respect_retry_after: bool,
     max_body_size: usize,
     cache: Option<Arc<PageCache>>,
+    inflight: Arc<Inflight>,
     rate_limiter: Arc<RateLimiter>,
 }
 
@@ -321,17 +347,43 @@ impl Scraper {
             tracing::debug!(url = %key, "page cache hit");
             return Ok(Page::with_url(&cached.html, cached.url.clone()));
         }
-        let (html, final_url) = self.fetch_uncached(&url).await?;
+
+        let waiter = {
+            let mut inflight = self.inflight.lock();
+            if let Some(existing) = inflight.get(&key) {
+                existing.clone()
+            } else {
+                let scraper = self.clone();
+                let request_key = key.clone();
+                let shared = async move {
+                    let result = scraper.fetch_and_cache(&url, &request_key).await;
+                    scraper.inflight.lock().remove(&request_key);
+                    result
+                }
+                .boxed()
+                .shared();
+                inflight.insert(key, shared.clone());
+                shared
+            }
+        };
+        let cached = waiter.await?;
+        Ok(Page::with_url(&cached.html, cached.url.clone()))
+    }
+
+    async fn fetch_and_cache(
+        &self,
+        url: &url::Url,
+        key: &str,
+    ) -> Result<Arc<CachedHtml>, ScrapeError> {
+        let (html, final_url) = self.fetch_uncached(url).await?;
+        let cached = Arc::new(CachedHtml {
+            html,
+            url: final_url,
+        });
         if let Some(cache) = &self.cache {
-            cache.insert(
-                &key,
-                Arc::new(CachedHtml {
-                    html: html.clone(),
-                    url: final_url.clone(),
-                }),
-            );
+            cache.insert(key, Arc::clone(&cached));
         }
-        Ok(Page::with_url(&html, final_url))
+        Ok(cached)
     }
 
     async fn fetch_uncached(&self, url: &url::Url) -> Result<(String, url::Url), ScrapeError> {
@@ -900,6 +952,7 @@ impl ScraperBuilder {
                     self.cache_ttl,
                 )))
             },
+            inflight: Arc::new(Inflight::default()),
             rate_limiter: Arc::new(rate_limiter),
         })
     }
