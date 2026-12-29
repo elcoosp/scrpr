@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - *(ci)* Add git-cliff changelog auto-generation workflow - ([32443e4](https://github.com/elcoosp/scrpr/commit/32443e47db7d7f55f435b035415ef07041e60b94))
 - *(ci)* Add comprehensive CI pipeline with fmt, clippy, tests, MSRV and coverage - ([69ad7b7](https://github.com/elcoosp/scrpr/commit/69ad7b7a4b30846bb91f16847425b29e60c2eca9))
 - *(client)* Implement polite concurrent scraper and page cache - ([ef4eeee](https://github.com/elcoosp/scrpr/commit/ef4eeee7a097b9aebccc93337f4d2b54fc09c906))
+- *(client)* Honor HTTP-date Retry-After headers - ([c8774a3](https://github.com/elcoosp/scrpr/commit/c8774a3bab5ded13756de7c4a0e388e01654c55d))
 - *(error)* Introduce rich context error enumerations - ([1c9e8a6](https://github.com/elcoosp/scrpr/commit/1c9e8a63971bfbde38d3b1e699fae7a7fc55643f))
 - *(extract)* Implement Extract trait and composable fields DSL - ([89e5396](https://github.com/elcoosp/scrpr/commit/89e5396153881ffb2878191fbe624774bd4180c8))
 - *(page)* Design parsed document Page handle with absolute resolution - ([1e67055](https://github.com/elcoosp/scrpr/commit/1e67055ecc24cdc20eab03771a8a4b8fe5112e95))
