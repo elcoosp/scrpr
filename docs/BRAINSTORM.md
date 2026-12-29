@@ -181,7 +181,8 @@ shape problem, not an implementation problem.
 
 1. Retries on network errors, timeouts, 408/429/5xx with exponential backoff
    capped by `max_retry_delay`.
-2. `Retry-After` honored (seconds form) when `respect_retry_after(true)`.
+2. `Retry-After` honored (seconds and HTTP-date forms) when
+   `respect_retry_after(true)`.
 3. `rate_limit(max_rps)` / `min_request_interval(Duration)` — a token-slot
    pacing gate every request (including retries) must pass.
 4. Optional TTL cache (`cache_capacity` + `cache_ttl`), opt-in.

@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::{Stream, StreamExt};
 use tokio::sync::Mutex as AsyncMutex;
@@ -451,15 +451,116 @@ fn map_request_error(err: &reqwest::Error, url: &str) -> ScrapeError {
     }
 }
 
-/// Parses the seconds form of `Retry-After` (the HTTP-date form is ignored).
+/// Parses both forms of `Retry-After` (RFC 9110 §10.2.3): delay-seconds and
+/// the HTTP-date formats (IMF-fixdate, obsolete RFC 850, and asctime).
+/// Waits are clamped to one hour.
 fn parse_retry_after(headers: &reqwest::header::HeaderMap, url: &str) -> Option<Duration> {
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    let seconds: u64 = raw.trim().parse().ok()?;
+    let seconds = if let Ok(seconds) = raw.trim().parse::<u64>() {
+        seconds
+    } else {
+        let when = parse_http_date(raw)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        when.saturating_sub(now)
+    };
     if seconds > 3600 {
         tracing::debug!(url, seconds, "clamping unreasonable Retry-After to 1h");
         return Some(Duration::from_secs(3600));
     }
     Some(Duration::from_secs(seconds))
+}
+
+/// Parses an HTTP-date into Unix seconds, accepting the IMF-fixdate,
+/// RFC 850 and asctime formats from RFC 9110 §5.6.7.
+fn parse_http_date(raw: &str) -> Option<u64> {
+    if !raw.is_ascii() {
+        return None;
+    }
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    match tokens.as_slice() {
+        [_weekday, day, month, year, time, "GMT"] => {
+            let day = day.parse::<u32>().ok()?;
+            let month = parse_month(month)?;
+            let year = year.parse::<i64>().ok()?;
+            compose_unix_time(year, month, day, time)
+        }
+        [_weekday, month, day, time, year] => {
+            let day = day.parse::<u32>().ok()?;
+            let month = parse_month(month)?;
+            let year = year.parse::<i64>().ok()?;
+            compose_unix_time(year, month, day, time)
+        }
+        [_weekday, date, time, "GMT"] => {
+            let mut pieces = date.split('-');
+            let day = pieces.next()?.parse::<u32>().ok()?;
+            let month = parse_month(pieces.next()?)?;
+            let short_year = pieces.next()?.parse::<i64>().ok()?;
+            if pieces.next().is_some() {
+                return None;
+            }
+            let year = if short_year < 70 {
+                2000 + short_year
+            } else {
+                1900 + short_year
+            };
+            compose_unix_time(year, month, day, time)
+        }
+        _ => None,
+    }
+}
+
+fn parse_month(token: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    MONTHS
+        .iter()
+        .position(|month| *month == token)
+        .and_then(|index| u32::try_from(index + 1).ok())
+}
+
+fn compose_unix_time(year: i64, month: u32, day: u32, time: &str) -> Option<u64> {
+    let mut clock = time.split(':');
+    let hour = clock.next()?.parse::<u32>().ok()?;
+    let minute = clock.next()?.parse::<u32>().ok()?;
+    let second = clock.next()?.parse::<u32>().ok()?;
+    if clock.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let max_day = days_in_month(year, month)?;
+    if day == 0 || day > max_day {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    let seconds = days
+        .checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))?;
+    u64::try_from(seconds).ok()
+}
+
+fn days_in_month(year: i64, month: u32) -> Option<u32> {
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 => Some(if leap { 29 } else { 28 }),
+        _ => None,
+    }
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian civil date.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month = i64::from(month);
+    let shifted_month = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 async fn read_body_capped(
@@ -669,8 +770,8 @@ impl ScraperBuilder {
         self
     }
 
-    /// Whether a 429 response's `Retry-After` header (seconds form) delays
-    /// the retry. Defaults to `true`.
+    /// Whether a 429 response's `Retry-After` header (seconds or HTTP-date
+    /// form) delays the retry. Defaults to `true`.
     #[must_use]
     pub const fn respect_retry_after(mut self, respect: bool) -> Self {
         self.respect_retry_after = respect;
@@ -849,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_parses_seconds_and_ignores_dates() {
+    fn retry_after_parses_seconds_and_http_dates() {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(reqwest::header::RETRY_AFTER, "12".parse().unwrap());
         assert_eq!(
@@ -865,15 +966,48 @@ mod tests {
 
         headers.insert(
             reqwest::header::RETRY_AFTER,
-            "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
+            "Sun, 06 Nov 1994 08:49:37 GMT".parse().unwrap(),
         );
-        assert_eq!(parse_retry_after(&headers, "u"), None);
+        assert_eq!(parse_retry_after(&headers, "u"), Some(Duration::ZERO));
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "Thu, 01 Jan 2099 00:00:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(
+            parse_retry_after(&headers, "u"),
+            Some(Duration::from_secs(3600))
+        );
 
         headers.insert(reqwest::header::RETRY_AFTER, "99999".parse().unwrap());
         assert_eq!(
             parse_retry_after(&headers, "u"),
             Some(Duration::from_secs(3600))
         );
+
+        headers.insert(reqwest::header::RETRY_AFTER, "not-a-date".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers, "u"), None);
+    }
+
+    #[test]
+    fn http_date_parser_accepts_rfc9110_formats() {
+        let expected = Some(784_111_777);
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"), expected);
+        assert_eq!(parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT"), expected);
+        assert_eq!(parse_http_date("Sun Nov  6 08:49:37 1994"), expected);
+        assert!(parse_http_date("Tue, 29 Feb 2000 00:00:00 GMT").is_some());
+    }
+
+    #[test]
+    fn http_date_parser_rejects_invalid_dates() {
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37"), None);
+        assert_eq!(parse_http_date("Sun, 31 Feb 1994 08:49:37 GMT"), None);
+        assert_eq!(parse_http_date("Sun, 06 Xxx 1994 08:49:37 GMT"), None);
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 24:00:00 GMT"), None);
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49 GMT"), None);
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 UTC"), None);
+        assert_eq!(parse_http_date(""), None);
+        assert_eq!(parse_http_date("Sun, 06 Nov 19é4 08:49:37 GMT"), None);
     }
 
     #[test]

@@ -357,6 +357,35 @@ async fn fetch_respects_retry_after_on_429() {
 }
 
 #[tokio::test]
+async fn fetch_respects_http_date_retry_after_on_429() {
+    let failures_left = Arc::new(AtomicUsize::new(1));
+    let failures = Arc::clone(&failures_left);
+    let server = TestServer::spawn(move |_| {
+        if failures.fetch_sub(1, Ordering::SeqCst) > 0 {
+            TestResponse::status(429, "slow down")
+                .with_header("Retry-After", "Thu, 01 Jan 2099 00:00:00 GMT")
+        } else {
+            TestResponse::ok(sample_page("https://img.example.net/ok.png"))
+        }
+    });
+    let scraper = Scraper::builder()
+        .max_retries(2)
+        .retry_delay(Duration::from_millis(1))
+        .max_retry_delay(Duration::from_millis(100))
+        .build()
+        .unwrap();
+    let start = Instant::now();
+    let result = scraper.fetch(&server.url()).await;
+    let elapsed = start.elapsed();
+    assert!(result.is_ok());
+    assert_eq!(server.hit_count(), 2);
+    assert!(
+        elapsed >= Duration::from_millis(90),
+        "the HTTP-date Retry-After wait must be honored (capped by max_retry_delay), took {elapsed:?}"
+    );
+}
+
+#[tokio::test]
 async fn fetch_can_ignore_retry_after() {
     let failures_left = Arc::new(AtomicUsize::new(1));
     let failures = Arc::clone(&failures_left);
