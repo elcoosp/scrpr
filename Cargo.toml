@@ -17,7 +17,7 @@ default = ["json"]
 json = ["dep:serde_json"]
 
 [dependencies]
-reqwest = { version = "0.13.5", features = ["gzip", "brotli", "zstd", "deflate", "cookies"] }
+reqwest = { version = "0.13.6", features = ["gzip", "brotli", "zstd", "deflate", "cookies"] }
 thiserror = "2.0.27"
 futures = "0.3.34"
 scraper = "0.29.0"
