@@ -18,7 +18,7 @@ json = ["dep:serde_json"]
 
 [dependencies]
 reqwest = { version = "0.13.6", features = ["gzip", "brotli", "zstd", "deflate", "cookies"] }
-thiserror = "2.0.27"
+thiserror = "2.0.30"
 futures = "0.3.34"
 scraper = "0.29.0"
 url = "2.5.9"
@@ -26,10 +26,10 @@ serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.55.1", features = ["macros", "time", "sync"] }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 encoding_rs = "0.8.44"
-serde_json = { version = "1.0.157", optional = true }
+serde_json = { version = "1.0.158", optional = true }
 
 [dev-dependencies]
-serde_json = "1.0.157"
+serde_json = "1.0.158"
 tokio = { version = "1.55.1", features = ["rt-multi-thread"] }
 
 [lints.rust]
